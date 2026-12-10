@@ -1,0 +1,132 @@
+# Omamobile Mesa (Mali-G710 / Pixel 7 Pro) as a Flatpak GL extension, so Flatpak apps get the GPU.
+# Build on the phone:  flatpak-builder --repo=repo --force-clean build org.freedesktop.Platform.GL.omamobile.yml
+# Use:  FLATPAK_GL_DRIVERS=omamobile in the session environment.
+id: org.freedesktop.Platform.GL.omamobile
+branch: '26.08'
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.llvm22
+build-extension: true
+separate-locales: false
+appstream-compose: false
+build-options:
+  prefix: /usr/lib/aarch64-linux-gnu/GL/omamobile
+  libdir: /usr/lib/aarch64-linux-gnu/GL/omamobile/lib
+  prepend-path: /usr/lib/sdk/llvm22/bin:/usr/lib/aarch64-linux-gnu/GL/omamobile/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+  prepend-pkg-config-path: /usr/lib/aarch64-linux-gnu/GL/omamobile/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/GL/omamobile/share/pkgconfig
+  env:
+    PYTHONPATH: /usr/lib/aarch64-linux-gnu/GL/omamobile/pylib
+cleanup:
+  - /include
+  - /pylib
+  - /bin
+  - /share/clc
+  - /lib/pkgconfig
+  - /share/pkgconfig
+  - /lib/cmake
+  - /share/cmake
+  - '*.a'
+modules:
+  # Build-only dependencies of Mesa's CL compiler (mesa_clc); cleaned up afterwards.
+  - name: pyyaml
+    buildsystem: simple
+    build-commands:
+      - mkdir -p ${FLATPAK_DEST}/pylib && cp -r lib/yaml ${FLATPAK_DEST}/pylib/
+    sources:
+      - type: archive
+        url: https://files.pythonhosted.org/packages/76/b8/c0b780928e2fb1c87e9e375818c6f121da2398b071012d1747be300b83f4/pyyaml-6.0.4.tar.gz
+        sha256: e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a
+
+  - name: spirv-headers
+    buildsystem: cmake-ninja
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Headers.git
+        commit: fb1379425b16e58dcbdda7be0f8604a7f5cdce78
+
+  - name: spirv-tools
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSPIRV-Headers_SOURCE_DIR=/usr/lib/aarch64-linux-gnu/GL/omamobile
+      - -DSPIRV_SKIP_TESTS=ON
+      - -DSPIRV_TOOLS_BUILD_STATIC=ON
+      - -DBUILD_SHARED_LIBS=OFF
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Tools.git
+        tag: v2026.5
+
+  - name: spirv-llvm-translator
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DLLVM_DIR=/usr/lib/sdk/llvm22/lib/cmake/llvm
+      - -DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR=/usr/lib/aarch64-linux-gnu/GL/omamobile
+      - -DLLVM_SPIRV_INCLUDE_TESTS=OFF
+      - -DBUILD_SHARED_LIBS=OFF
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git
+        tag: v22.1.8
+
+  - name: libclc
+    buildsystem: cmake-ninja
+    subdir: libclc
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DLLVM_DIR=/usr/lib/sdk/llvm22/lib/cmake/llvm
+      - -DLIBCLC_TARGETS_TO_BUILD=spirv-mesa3d-;spirv64-mesa3d-
+    sources:
+      - type: archive
+        url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/llvm-project-22.1.8.src.tar.xz
+        sha256: 922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888
+
+  # SPIRV-Tools writes libdir twice in its .pc files when libdir is absolute
+  - name: rett-pc
+    buildsystem: simple
+    build-commands:
+      - sed -i 's|^libdir=.*|libdir=${prefix}/lib|' ${FLATPAK_DEST}/lib/pkgconfig/SPIRV-Tools*.pc
+    sources:
+      - type: inline
+        contents: ''
+        dest-filename: tom
+
+  - name: mesa
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+      - -Dplatforms=x11,wayland
+      - -Dgallium-drivers=panfrost
+      - -Dvulkan-drivers=panfrost
+      - -Dvulkan-layers=device-select
+      - -Dglvnd=enabled
+      - -Dgbm=enabled
+      - -Degl=enabled
+      - -Dgles1=disabled
+      - -Dgallium-rusticl=false
+      - -Dgallium-va=disabled
+      - -Dllvm=enabled
+      - -Dshared-llvm=enabled
+      - -Dmesa-clc=enabled
+      - -Dprecomp-compiler=enabled
+      - -Dvalgrind=disabled
+      - -Dlibunwind=disabled
+      - -Dlmsensors=disabled
+      - -Dandroid-libbacktrace=disabled
+      - -Dvulkan-icd-dir=/usr/lib/aarch64-linux-gnu/GL/omamobile/vulkan/icd.d
+    post-install:
+      # Flatpak merges these directories across GL extensions
+      - mkdir -p ${FLATPAK_DEST}/glvnd && mv ${FLATPAK_DEST}/share/glvnd/egl_vendor.d ${FLATPAK_DEST}/glvnd/
+      - cp -a /usr/lib/sdk/llvm22/lib/libLLVM.so.22.1 ${FLATPAK_DEST}/lib/
+    sources:
+      - type: archive
+        url: https://archive.mesa3d.org/mesa-26.2.4.tar.xz
+        sha256: bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9
+      - type: patch
+        path: 0001-panfrost-add-Mali-G710-to-the-model-table.patch
+      - type: patch
+        path: 0002-panfrost-don-t-make-image-BOs-private-on-panthor.patch
